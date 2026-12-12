@@ -1,0 +1,9 @@
+*.ipsw
+*.log
+__pycache__/
+*.pyc
+environment/
+uv/
+tools/
+logs/
+state/
