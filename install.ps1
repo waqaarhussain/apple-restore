@@ -8,7 +8,7 @@ $setupRoot = Join-Path $env:LOCALAPPDATA 'AppleTVRestore'
 $runDirectory = Join-Path $setupRoot ('toolkit-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $runDirectory -Force | Out-Null
 $archivePath = Join-Path $runDirectory 'toolkit.zip'
-Write-Host 'Downloading the complete Apple TV HD restore toolkit...' -ForegroundColor Cyan
+Write-Host 'Downloading the complete Apple USB restore toolkit...' -ForegroundColor Cyan
 Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/waqaarhussain/apple-restore/archive/refs/heads/main.zip' -OutFile $archivePath
 Expand-Archive -LiteralPath $archivePath -DestinationPath $runDirectory -Force
 $launcher = Join-Path $runDirectory 'apple-restore-main\Start-Apple-Restore.ps1'

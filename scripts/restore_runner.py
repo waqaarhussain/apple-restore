@@ -12,40 +12,28 @@ import time
 import zipfile
 
 
-def inspect_ipsw(path):
+def inspect_ipsw(path, product=None):
+    from device_workflow import supported_product
     with zipfile.ZipFile(path) as archive:
         manifest = plistlib.loads(archive.read("BuildManifest.plist"))
-    if "AppleTV5,3" not in manifest.get("SupportedProductTypes", []):
-        raise ValueError("This toolkit requires an AppleTV5,3 IPSW for Apple TV HD.")
-    return {"product": "AppleTV5,3", "version": manifest.get("ProductVersion"),
-            "build": manifest.get("ProductBuildVersion")}
+    products = manifest.get("SupportedProductTypes", [])
+    if product is not None and (not supported_product(product) or product not in products):
+        raise ValueError("The IPSW does not support the selected device model.")
+    if not any(supported_product(item) for item in products):
+        raise ValueError("This IPSW is outside the supported iPhone/iPad/iPod touch/Apple TV HD workflow.")
+    return {"product": product, "supported_products": products,
+            "version": manifest.get("ProductVersion"), "build": manifest.get("ProductBuildVersion")}
 
 
 def usb_check():
-    import ctypes
-    import ctypes.util
-    import libusb_package
-    import usb.util
-    library = ctypes.util.find_library("libusb-1.0")
-    if not library:
-        raise RuntimeError("libusb DLL was not found on PATH.")
-    ctypes.CDLL(library)
-    device = libusb_package.find(idVendor=0x05AC, idProduct=0x1281)
-    if device is None:
-        raise RuntimeError("Apple recovery device 05AC:1281 was not found.")
-    try:
-        descriptor = device.ctrl_transfer(0x80, 0x06, 0x0300, 0, 255, timeout=5000)
-        identifier = device.serial_number
-        print("Descriptor read succeeded:", list(descriptor))
-        if "CPID:7000" not in identifier or "BDID:34" not in identifier:
-            raise ValueError("The recovery device does not match the Apple TV HD hardware.")
-        print("Device identifier:", identifier)
-    finally:
-        usb.util.dispose_resources(device)
+    import asyncio
+    from device_workflow import detect
+    state = asyncio.run(detect())
+    print("USB device accessible:", state["product"], state["ecid"], state["mode"])
 
 
-def run_restore(firmware, ecid, log_directory):
-    details = inspect_ipsw(firmware)
+def run_restore(firmware, ecid, log_directory, product):
+    details = inspect_ipsw(firmware, product)
     print("Selected firmware:", json.dumps(details), flush=True)
     log_directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -68,6 +56,7 @@ def run_restore(firmware, ecid, log_directory):
     waiting_since = None
     prompted = False
     filesystem_started = False
+    early_bootloader = True
     with log_path.open("w", encoding="utf-8") as log:
         log.write(json.dumps(details) + "\n")
         try:
@@ -75,16 +64,16 @@ def run_restore(firmware, ecid, log_directory):
                 try:
                     line = messages.get(timeout=1)
                 except queue.Empty:
-                    if waiting_since and not prompted and not filesystem_started:
+                    if waiting_since and not prompted and early_bootloader and not filesystem_started:
                         if time.monotonic() - waiting_since >= 45:
                             notice = (
                                 "\nEARLY USB RECONNECT WAIT\n"
                                 "If the latest restore line is still waiting for device to reconnect,\n"
-                                "leave this window running and leave Apple TV mains power connected.\n"
+                                "leave this window running. Keep external power connected, if used.\n"
                                 "Unplug ONLY USB from the laptop, wait five seconds, then reconnect\n"
-                                "to the SAME port. This worked during the recorded recovery.\n"
+                                "to the SAME port. This cleared the recorded Apple TV HD recovery stall.\n"
                                 "If Windows has switched the recovery parent back to usbccgp,\n"
-                                "follow docs/DRIVERS.md to bind only 05AC:1281 to WinUSB.\n"
+                                "use Zadig for the currently connected recovery USB ID. See docs/DRIVERS.md.\n"
                                 "Use this step only at this early wait.\n\n")
                             print(notice, flush=True)
                             log.write(notice)
@@ -97,11 +86,14 @@ def run_restore(firmware, ecid, log_directory):
                 log.write(line)
                 log.flush()
                 lower = line.lower()
+                if any(stage in lower for stage in ("sending restoreramdisk", "sending restorekernelcache", "waiting for device to connect for restored")):
+                    early_bootloader = False
+                    waiting_since = None
                 if "sending filesystem now" in lower:
                     filesystem_started = True
                     waiting_since = None
                     print("\nFilesystem transfer started. KEEP POWER AND USB CONNECTED.\n", flush=True)
-                if "waiting for device to reconnect" in lower and not filesystem_started:
+                if "waiting for device to reconnect" in lower and early_bootloader and not filesystem_started:
                     if waiting_since is None:
                         waiting_since = time.monotonic()
                         prompted = False
@@ -110,7 +102,7 @@ def run_restore(firmware, ecid, log_directory):
             exit_code = process.wait()
         except KeyboardInterrupt:
             # Ctrl+C reaches the child in the same console. Allow it to close first.
-            print("\nCancellation requested. Keep the Apple TV powered.", flush=True)
+            print("\nCancellation requested. Keep external power connected, if used.", flush=True)
             try:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -122,7 +114,7 @@ def run_restore(firmware, ecid, log_directory):
     if exit_code:
         print("Restore reported an error. Check the last log lines before retrying.")
     else:
-        print("Confirm the Apple TV has booted to setup / Pair Remote on the monitor.")
+        print("Confirm the device has booted to Hello / setup (Pair Remote on Apple TV).")
         print("A completed transfer bar alone does not confirm the complete restore.")
     return exit_code
 
@@ -132,19 +124,21 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     inspect = commands.add_parser("inspect")
     inspect.add_argument("firmware", type=pathlib.Path)
+    inspect.add_argument("--product")
     commands.add_parser("usb-check")
     restore = commands.add_parser("restore")
     restore.add_argument("firmware", type=pathlib.Path)
     restore.add_argument("--ecid", required=True)
+    restore.add_argument("--product", required=True)
     restore.add_argument("--logs", type=pathlib.Path, required=True)
     args = parser.parse_args()
     if args.command == "inspect":
-        print(json.dumps(inspect_ipsw(args.firmware)))
+        print(json.dumps(inspect_ipsw(args.firmware, args.product)))
         return 0
     if args.command == "usb-check":
         usb_check()
         return 0
-    return run_restore(args.firmware, args.ecid, args.logs)
+    return run_restore(args.firmware, args.ecid, args.logs, args.product)
 
 
 if __name__ == "__main__":

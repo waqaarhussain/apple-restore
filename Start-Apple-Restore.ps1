@@ -1,8 +1,8 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Quick','Menu','Setup','Restore','Signing','Recovery','USB','Drivers','Diagnostics')]
-    [string]$Action = 'Quick',
+    [ValidateSet('Auto','Quick','Restore','Manual','Menu','Setup','USB','Drivers','Diagnostics')]
+    [string]$Action = 'Auto',
     [string]$Ecid = '',
     [string]$RepositoryRoot = $PSScriptRoot
 )
@@ -13,10 +13,18 @@ $pythonDirectory = Join-Path $restoreRoot 'environment\Scripts'
 $pythonPath = Join-Path $pythonDirectory 'python.exe'
 $runtimeCheck = Join-Path $repositoryRoot 'scripts\runtime_check.py'
 $runnerPath = Join-Path $repositoryRoot 'scripts\restore_runner.py'
+$workflowPath = Join-Path $repositoryRoot 'scripts\device_workflow.py'
 $logDirectory = Join-Path $restoreRoot 'logs'
+$stateDirectory = Join-Path $restoreRoot 'state'
 $env:PATH = "$pythonDirectory;$env:PATH"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-New-Item -ItemType Directory -Path $restoreRoot,$logDirectory -Force | Out-Null
+New-Item -ItemType Directory -Path $restoreRoot,$logDirectory,$stateDirectory -Force | Out-Null
+
+function Show-AppleDevices {
+    Get-CimInstance Win32_PnPEntity |
+        Where-Object { $_.Status -eq 'OK' -and $_.PNPDeviceID -like 'USB\VID_05AC*' } |
+        Select-Object Name,Status,Service,PNPDeviceID | Format-List | Out-Host
+}
 
 function Invoke-Checked {
     param([string]$Executable, [string[]]$Arguments)
@@ -54,32 +62,6 @@ function Install-RestoreRuntime {
     Write-Host "Runtime ready in $restoreRoot" -ForegroundColor Green
 }
 
-function Ensure-RestoreRuntime {
-    Install-RestoreRuntime
-}
-
-function Select-Firmware {
-    Add-Type -AssemblyName System.Windows.Forms
-    $picker = New-Object System.Windows.Forms.OpenFileDialog
-    $picker.Filter = 'Apple firmware (*.ipsw)|*.ipsw'
-    $picker.Title = 'Select an Apple TV HD (AppleTV5,3) IPSW'
-    $picker.InitialDirectory = Join-Path $env:USERPROFILE 'Downloads'
-    try {
-        if ($picker.ShowDialog() -ne 'OK') { return $null }
-        $selectedPath = $picker.FileName
-    } finally { $picker.Dispose() }
-    $details = & $pythonPath $runnerPath inspect $selectedPath
-    if ($LASTEXITCODE -ne 0) { throw 'IPSW validation failed. Select an AppleTV5,3 restore file.' }
-    Write-Host $details
-    return $selectedPath
-}
-
-function Show-AppleDevices {
-    Get-CimInstance Win32_PnPEntity |
-        Where-Object { $_.PNPDeviceID -like 'USB\VID_05AC*' } |
-        Select-Object Name,Status,Service,PNPDeviceID | Format-List | Out-Host
-}
-
 function Open-Zadig {
     $toolsDirectory = Join-Path $restoreRoot 'tools'
     New-Item -ItemType Directory -Path $toolsDirectory -Force | Out-Null
@@ -95,8 +77,8 @@ function Open-Zadig {
     Write-Host @'
 ZADIG DRIVER STEPS
 Options > List All Devices. Clear Ignore Hubs or Composite Parents if shown.
-Select Apple Mobile Device (Recovery Mode) (Composite Parent), or the Apple
-Recovery (iBoot) USB Composite Device. Verify USB ID 05AC:1281.
+Select the connected Apple Recovery / DFU device. If it has a Composite Parent,
+select that parent. Match the LIVE USB ID printed above (05AC:12xx).
 Choose WinUSB on the RIGHT. If the LEFT is usbccgp, click Replace Driver.
 If the LEFT is already WinUSB, close Zadig and use the USB test.
 Leave Interface 0 / Interface 1, webcams, keyboards, Bluetooth and hubs alone.
@@ -107,119 +89,143 @@ Check the current driver before replacing it again. See docs/DRIVERS.md.
     Start-Process -FilePath $zadigPath -Verb RunAs
 }
 
-function Find-RecoveryTarget {
-    $devices = @(Get-CimInstance Win32_PnPEntity | Where-Object {
-        $_.Status -eq 'OK' -and
-        $_.PNPDeviceID -like 'USB\VID_05AC&PID_1281\*' -and
-        $_.PNPDeviceID -match 'CPID:7000_' -and
-        $_.PNPDeviceID -match 'BDID:34_'
-    })
-    if ($devices.Count -gt 1) { throw 'Connect only one Apple TV HD before continuing.' }
-    if ($devices.Count -eq 0) { return $null }
-    if ($devices[0].PNPDeviceID -notmatch 'ECID:([0-9a-fA-F]+)') {
-        throw 'The recovery device did not report an ECID.'
+function Ensure-AppleSupport {
+    $service = Get-Service -Name 'Apple Mobile Device Service' -ErrorAction SilentlyContinue
+    if (!$service) {
+        Write-Host 'Apple Windows USB support is needed for detection and later restore communications.' -ForegroundColor Yellow
+        Write-Host 'Install Apple Devices from the Microsoft Store page opening now, then open it once.'
+        Start-Process 'https://apps.microsoft.com/detail/9np83lwlpz9k'
+        Read-Host 'Press Enter after installation and first launch' | Out-Null
+        $service = Get-Service -Name 'Apple Mobile Device Service' -ErrorAction SilentlyContinue
     }
-    $detected = '0x' + $Matches[1]
-    if ($Ecid -and [Convert]::ToUInt64($Ecid.Substring(2),16) -ne [Convert]::ToUInt64($detected.Substring(2),16)) {
-        throw 'The connected Apple TV does not match the requested ECID.'
+    if (!$service -or $service.Status -ne 'Running') {
+        throw 'Start Apple Mobile Device Service using Apple Devices/iTunes or Services, then run this command again.'
     }
-    return $detected
+    if (Get-Process -Name 'AppleDevices','iTunes' -ErrorAction SilentlyContinue) {
+        Read-Host 'Close the Apple Devices/iTunes window, then press Enter' | Out-Null
+    }
 }
 
-function Wait-RecoveryTarget {
+function Invoke-DeviceStep {
+    param([string]$Command, [string]$StatePath)
     while ($true) {
-        $target = Find-RecoveryTarget
-        if ($target) { return $target }
-        Write-Host 'Connect one Apple TV HD to mains power and USB. Close iTunes and Apple Devices.' -ForegroundColor Cyan
-        Write-Host 'If it is booted into setup, R can request recovery over USB when the device permits it.'
-        $answer = Read-Host 'Enter to check again, R to request recovery, or Q to cancel'
-        if ($answer -eq 'Q') { return $null }
-        if ($answer -eq 'R') {
-            Write-Host 'Disconnect other Apple USB devices before continuing.'
-            Read-Host 'Press Enter when only the Apple TV is connected' | Out-Null
-            $recoveryArguments = @('-m','pymobiledevice3','-v','restore','enter')
-            if ($Ecid) { $recoveryArguments += @('--ecid',$Ecid) }
-            Invoke-Checked $pythonPath $recoveryArguments
-            Start-Sleep -Seconds 3
-        }
+        & $pythonPath $workflowPath $Command --state $StatePath | Out-Host
+        $result = $LASTEXITCODE
+        if ($result -eq 0) { return $true }
+        if ($result -eq 20) {
+            Open-Zadig
+            if ((Read-Host 'After the recovery driver change, press Enter to retry or Q to cancel') -eq 'Q') { return $false }
+        } elseif ($result -in @(21,24)) {
+            Write-Host 'Unlock and tap Trust if possible. A locked/unresponsive device may need recovery buttons.' -ForegroundColor Yellow
+            Write-Host "Recovery instructions: $(Join-Path $repositoryRoot 'docs\RECOVERY.md')"
+            if ((Read-Host 'Press Enter after checking the connection / recovery screen, or Q to cancel') -eq 'Q') { return $false }
+        } else { throw "Device step failed with exit code $result. No automatic retry was started." }
     }
+}
+
+function Select-Firmware {
+    param([string]$Product)
+    Add-Type -AssemblyName System.Windows.Forms
+    $picker = New-Object System.Windows.Forms.OpenFileDialog
+    $picker.Filter = 'Apple firmware (*.ipsw)|*.ipsw'
+    $picker.Title = "Select an IPSW for $Product"
+    try {
+        if ($picker.ShowDialog() -ne 'OK') { return $null }
+        $selected = $picker.FileName
+    } finally { $picker.Dispose() }
+    $details = & $pythonPath $runnerPath inspect $selected --product $Product
+    if ($LASTEXITCODE -ne 0) { throw 'The selected IPSW does not match this device.' }
+    Write-Host $details
+    return $selected
 }
 
 function Start-GuidedRestore {
-    param([switch]$SigningOnly)
-    Write-Host "`n[1/4] Preparing Python and USB libraries..." -ForegroundColor Cyan
-    Ensure-RestoreRuntime
-    Write-Host '[2/4] Select your AppleTV5,3 IPSW in the file picker.' -ForegroundColor Cyan
-    $firmware = Select-Firmware
-    if (!$firmware) { return }
-    Write-Host '[3/4] Checking Apple TV USB access...' -ForegroundColor Cyan
-    $target = Wait-RecoveryTarget
-    if (!$target) { return }
-    while ($true) {
-        & $pythonPath $runnerPath usb-check
-        if ($LASTEXITCODE -eq 0) { break }
-        Write-Host 'USB access needs attention. Opening Zadig with the exact driver steps.' -ForegroundColor Yellow
-        Open-Zadig
-        if ((Read-Host 'After changing the driver, press Enter to retry, or Q to cancel') -eq 'Q') { return }
-        $target = Wait-RecoveryTarget
-        if (!$target) { return }
+    param([switch]$Manual)
+    Write-Host "`n[1/5] Preparing restore tools..." -ForegroundColor Cyan
+    Install-RestoreRuntime
+    Ensure-AppleSupport
+    $statePath = Join-Path $stateDirectory (([Guid]::NewGuid().ToString('N')) + '.json')
+    Write-Host '[2/5] Detecting one connected Apple USB device. Unlock it if possible.' -ForegroundColor Cyan
+    if (!(Invoke-DeviceStep 'detect' $statePath)) { return }
+    $device = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+    if ($Ecid -and [Convert]::ToUInt64($Ecid.Substring(2),16) -ne [Convert]::ToUInt64($device.ecid.Substring(2),16)) {
+        throw 'The detected device does not match the requested ECID.'
     }
-    if ($SigningOnly) {
-        Invoke-Checked $pythonPath @('-m','pymobiledevice3','-v','restore','tss','--ecid',$target,'--behavior','Erase','--ipsw',$firmware)
-        return
+    if ($Manual) {
+        $firmware = Select-Firmware $device.product
+        if (!$firmware) { return }
+        $device | Add-Member -NotePropertyName firmware -NotePropertyValue $firmware -Force
+        $device | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
+    } else {
+        Write-Host '[3/5] Finding and downloading the newest signed IPSW to Downloads...' -ForegroundColor Cyan
+        $shell = New-Object -ComObject Shell.Application
+        $downloads = $shell.NameSpace('shell:Downloads').Self.Path
+        if (!$downloads) { throw 'Windows Downloads folder could not be located.' }
+        Invoke-Checked $pythonPath @($workflowPath,'download','--state',$statePath,'--downloads',$downloads)
+        $device = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+        Write-Host "Selected $($device.product) firmware $($device.version) ($($device.build))."
     }
-    Write-Host "[4/4] Ready to erase and restore Apple TV HD. Target ECID $target" -ForegroundColor Cyan
-    Write-Host 'At an EARLY reconnect stall, follow the USB-only reconnect reminder.'
-    Write-Host 'After filesystem transfer starts, keep USB and mains power connected.'
-    if ((Read-Host 'Type RESTORE to start') -cne 'RESTORE') { return }
-    Invoke-Checked $pythonPath @($runnerPath,'restore',$firmware,'--ecid',$target,'--logs',$logDirectory)
+    Write-Host "This factory restore ERASES ALL DATA on $($device.product), ECID $($device.ecid)." -ForegroundColor Yellow
+    Write-Host 'Keep a backup if needed. Apple Account / Activation Lock requirements remain in force.'
+    if ((Read-Host 'Type RESTORE to enter recovery and erase this device') -cne 'RESTORE') { return }
+    if (!$Manual) { Invoke-Checked $pythonPath @($workflowPath,'signed','--state',$statePath) }
+    Write-Host '[4/5] Requesting recovery mode for the same device...' -ForegroundColor Cyan
+    & $pythonPath $workflowPath enter --state $statePath
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Use the device recovery buttons shown in $(Join-Path $repositoryRoot 'docs\RECOVERY.md')." -ForegroundColor Yellow
+        Read-Host 'Press Enter when the device is in recovery mode' | Out-Null
+    }
+    Start-Sleep -Seconds 3
+    if (!(Invoke-DeviceStep 'check' $statePath)) { return }
+    Write-Host '[5/5] Restoring. Follow early USB reconnect prompts only before filesystem transfer.' -ForegroundColor Cyan
+    Invoke-Checked $pythonPath @($runnerPath,'restore',$device.firmware,'--product',$device.product,'--ecid',$device.ecid,'--logs',$logDirectory)
 }
 
+$runLock = $null
 try {
     if ($Ecid) {
         if ($Ecid -notmatch '^(0x)?[0-9a-fA-F]+$') { throw 'ECID must be hexadecimal.' }
         if ($Ecid -notmatch '^0x') { $Ecid = '0x' + $Ecid }
         [Convert]::ToUInt64($Ecid.Substring(2),16) | Out-Null
     }
-    if ($Action -ne 'Menu') {
-        switch ($Action) {
-            'Quick' { Start-GuidedRestore }
-            'Restore' { Start-GuidedRestore }
-            'Signing' { Start-GuidedRestore -SigningOnly }
-            'Setup' { Install-RestoreRuntime }
-            'Drivers' { Open-Zadig }
-            'USB' { Ensure-RestoreRuntime; Invoke-Checked $pythonPath @($runnerPath,'usb-check') }
-            'Recovery' { Ensure-RestoreRuntime; Wait-RecoveryTarget | Out-Host }
-            'Diagnostics' { Show-AppleDevices }
-        }
-    } else {
-        :menu while ($true) {
-            Write-Host "`nAPPLE TV HD RESTORE" -ForegroundColor Cyan
-            Write-Host '1 Guided restore (automatic setup + IPSW picker)'
-            Write-Host '2 Open Zadig and driver instructions'
-            Write-Host '3 Test recovery USB access'
-            Write-Host '4 Request / check recovery mode'
-            Write-Host '5 Signing-only test'
-            Write-Host '6 Install / repair runtime'
-            Write-Host '7 Show Apple USB devices'
-            Write-Host '8 Open troubleshooting guide'
-            Write-Host '0 Exit'
-            try {
-                switch (Read-Host 'Choose') {
-                    '1' { Start-GuidedRestore }
-                    '2' { Open-Zadig }
-                    '3' { Ensure-RestoreRuntime; Invoke-Checked $pythonPath @($runnerPath,'usb-check') }
-                    '4' { Ensure-RestoreRuntime; Wait-RecoveryTarget | Out-Host }
-                    '5' { Start-GuidedRestore -SigningOnly }
-                    '6' { Install-RestoreRuntime }
-                    '7' { Show-AppleDevices }
-                    '8' { Start-Process (Join-Path $repositoryRoot 'docs\TROUBLESHOOTING.md') }
-                    '0' { break menu }
-                }
-            } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+    if ($Action -notin @('Drivers','Diagnostics')) {
+        try { $runLock = [IO.File]::Open((Join-Path $restoreRoot 'launcher.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch { throw 'Another toolkit run is already using this environment. Finish that run first.' }
+    }
+    switch ($Action) {
+        { $_ -in @('Auto','Quick','Restore') } { Start-GuidedRestore }
+        'Manual' { Start-GuidedRestore -Manual }
+        'Setup' { Install-RestoreRuntime }
+        'Drivers' { Open-Zadig }
+        'Diagnostics' { Show-AppleDevices }
+        'USB' { Install-RestoreRuntime; Invoke-Checked $pythonPath @($runnerPath,'usb-check') }
+        'Menu' {
+            :menu while ($true) {
+                Write-Host "`nAPPLE USB RESTORE"
+                Write-Host '1 Automatic restore with newest signed firmware'
+                Write-Host '2 Manual IPSW file picker'
+                Write-Host '3 Open Zadig and live USB driver information'
+                Write-Host '4 Show Apple USB devices'
+                Write-Host '5 Install / repair Python runtime'
+                Write-Host '6 Open recovery button instructions'
+                Write-Host '0 Exit'
+                try {
+                    switch (Read-Host 'Choose') {
+                        '1' { Start-GuidedRestore }
+                        '2' { Start-GuidedRestore -Manual }
+                        '3' { Open-Zadig }
+                        '4' { Show-AppleDevices }
+                        '5' { Install-RestoreRuntime }
+                        '6' { Start-Process (Join-Path $repositoryRoot 'docs\RECOVERY.md') }
+                        '0' { break menu }
+                    }
+                } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+            }
         }
     }
 } catch {
     Write-Host $_.Exception.Message -ForegroundColor Red
-    exit 1
+    throw
+} finally {
+    if ($runLock) { $runLock.Dispose() }
 }

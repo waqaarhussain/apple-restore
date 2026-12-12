@@ -1,75 +1,82 @@
 # apple-restore
 
-One-command Windows setup for restoring the USB-C Apple TV HD (A1625 / AppleTV5,3).
+One-command Windows x64 setup for supported iPhones, iPads, iPod touch models and Apple TV HD. Detects one USB device, finds its newest signed stable IPSW, downloads it to **Downloads**, requests recovery, and performs a factory restore.
 
 ## Run
 
-Paste this into a normal Windows PowerShell window:
+Connect one device, then paste into Windows PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/waqaarhussain/apple-restore/main/install.ps1 | iex
 ```
 
-It downloads the whole toolkit, installs the Python environment and USB libraries, opens an IPSW file picker, detects the connected Apple TV HD, and checks USB access. No GitHub login, separate Python install, or menu selection is needed.
+The guided flow does the following automatically:
 
-The remaining steps are shown as needed:
+1. Installs the isolated Python tools and checks Apple Windows USB support. If missing, opens the official Apple Devices installation page.
+2. Detects the exact model and ECID over USB. Unlock and tap Trust if asked.
+3. Selects the newest numeric stable version marked signed for that model in the IPSW catalogue.
+4. Downloads the IPSW from Apple's HTTPS servers into your Windows Downloads folder. Verifies its checksum, model, version and build. Reuses an existing file only if verification passes.
+5. Shows the target and firmware. **Type RESTORE to confirm the factory erase.** Apple Account / Activation Lock requirements still apply.
+6. Rechecks signing, requests recovery mode, and verifies the same model/ECID after the transition.
+7. Opens Zadig only if recovery USB access needs a driver change, then performs the restore and saves its log.
 
-1. Select a signed **AppleTV5,3 IPSW** in the file picker. [Download choices](https://ipsw.me/AppleTV5,3/).
-2. Connect mains power and a data USB-C cable. Close iTunes and Apple Devices.
-3. If USB access fails, Zadig downloads and opens automatically. Choose **Options > List All Devices**, show composite parents, select **Apple Mobile Device (Recovery Mode) (Composite Parent)** with **USB ID 05AC:1281**, then replace **usbccgp** with **WinUSB**. Press Enter in the launcher after the driver installer finishes. If already using WinUSB, follow the diagnostics shown. [Driver details and rollback](docs/DRIVERS.md).
-4. Check the firmware and detected device, then type **RESTORE** to erase and start.
-5. If it stalls at the EARLY `waiting for device to reconnect` stage, the launcher reminds you after 45 seconds to leave mains power connected, unplug only USB from the laptop for five seconds, and reconnect to the same port. The 45 seconds is a reminder threshold. [Progress and troubleshooting](docs/TROUBLESHOOTING.md).
+A device may need unlocking/Trust, a recovery button sequence, or a driver change. Those are shown only as needed. Fully unattended restoration cannot be guaranteed for locked, untrusted, unresponsive, unsupported or faulty devices.
 
-**After filesystem transfer starts, keep USB and power connected through completion.** The early reconnect reminder disables at that stage. Confirm the Apple TV boots to setup / Pair Remote after the restore finishes.
+**After filesystem/firmware transfer starts, keep USB and power connected until completion.** An early bootloader reconnect reminder appears only before the restore ramdisk/kernel or filesystem stage. That workaround was verified on the recorded Apple TV HD recovery.
 
-Run this when you need another restore. A working device does not need to be erased to test the installer.
+## Supported scope
 
-## Recovery entry
+The automated flow accepts Image4-capable **iPhone, iPad and iPod touch** identifiers and **Apple TV HD (AppleTV5,3 / A1625)** where the underlying client and currently signed firmware support restoration. It validates Image4 support in normal and recovery mode. Older models without it are rejected.
 
-If the Apple TV is already booted into setup, the launcher offers **R** to request recovery over USB. Disconnect other Apple USB devices before using that option. It needs Windows to detect the booted device and the device to permit the request. A device that cannot be detected or paired may require its remote or further diagnosis.
+This is not a restore tool for every Apple product. **Mac, Apple Watch, HomePod, AirPods, Vision Pro and Apple TV 4K are outside this Windows workflow.** A downloadable IPSW alone does not establish that this tool can restore a product.
 
-The launcher identifies recovery-mode Apple TV HD using its USB hardware information and extracts the ECID automatically. There is no saved personal device identifier. It rejects multiple recovery-mode Apple TV HD devices and uses the detected ECID explicitly for the restore.
+The physical workflow was verified on Apple TV HD. iPhone/iPad/iPod touch automation is implemented against the pinned client's APIs and covered by automated logic checks, but still needs hardware validation on those families. Hardware faults, management restrictions and upstream client limitations can prevent restoration.
 
-## What it installs
+## Short guides
 
-Everything is stored under `%LOCALAPPDATA%\AppleTVRestore` in your current Windows account:
+- [Recovery buttons and Trust/Windows prerequisites](docs/RECOVERY.md)
+- [Zadig, live USB IDs and restoring the original driver](docs/DRIVERS.md)
+- [Download validation, early USB reconnect and error logs](docs/TROUBLESHOOTING.md)
 
-- Portable uv from the official Astral release.
-- Managed CPython 3.12.16 and an isolated environment.
-- pymobiledevice3 11.75.0, libusb-package 1.0.30.1 and PyUSB 1.3.1.
-- The complete Windows Python 3.12 dependency lock, installed with hash verification.
-- The libusb DLL next to Python, with PATH set for the launcher process and a DLL loading check.
-- Official Zadig 2.9, downloaded only when needed and checked for a valid Akeo Consulting signature before opening with administrator elevation.
-- A separate timestamped log for every restore and an installed package snapshot.
+## Manual IPSW and diagnostics
 
-Each bootstrap run downloads a fresh toolkit copy. Existing Python environments and logs are reused. Keep the main launcher under your normal account; Zadig requests its own elevation. The installer runs the downloaded launcher in the current STA PowerShell window, or starts an STA window when needed for the Windows file picker. Organizational application controls and PowerShell restrictions may still prevent execution.
-
-## Advanced use
-
-The normal command starts the guided restore directly. If you extracted the source ZIP, you can open `Start-Apple-Restore.cmd` or use:
+The existing file picker remains available for a downloaded signed IPSW:
 
 ```powershell
-.\Start-Apple-Restore.ps1 -Action Menu
-.\Start-Apple-Restore.ps1 -Action Setup
-.\Start-Apple-Restore.ps1 -Action Diagnostics
-.\Start-Apple-Restore.ps1 -Action Signing
+.\Start-Apple-Restore.ps1 -Action Manual
 ```
 
-An optional `-Ecid 0xYOUR_DEVICE_ECID` restricts detection to that device. Signing-only testing requests Apple signing tickets without flashing. Cancelling the picker starts no restore. Firmware, logs and downloaded binaries are excluded from git.
+Other actions are `Menu`, `Setup`, `USB`, `Drivers` and `Diagnostics`. `Auto`, `Quick` and `Restore` all use the automatic latest-signed flow. An optional `-Ecid 0xYOUR_DEVICE_ECID` adds an explicit target restriction. Multiple connected Apple USB devices cause the automatic flow to stop for selection by disconnecting the others.
 
-## Recorded recovery and validation
+When running source files directly, extract the whole repository. The bootstrap normally runs in the existing STA PowerShell window or starts an STA process for the optional Windows picker. Organizational application or PowerShell restrictions may require your approved execution method.
 
-During the 12 December 2026 recovery session, Apple Devices/iTunes failed with 53/1109. The detailed iTunes log included timed-out FDR HTTPS requests. The alternative client restored tvOS 13.4.8 and later the user confirmed the latest-firmware attempt also installed and the Apple TV was working. A WinUSB composite-parent binding and USB-only reconnect at the early bootloader stall were needed. The exact cause of iTunes' network timeout was not established.
+## Installation and storage
 
-The wrapper's firmware validation, reminder behaviour and PowerShell parsing are checked separately. The new one-command Windows flow still needs a complete run on physical hardware. The dependency lock was generated for this toolkit; the original session's full transitive package snapshot was unavailable.
+Everything is stored under `%LOCALAPPDATA%\AppleTVRestore` for your current Windows account:
 
-This toolkit is for Apple TV HD. Apple TV 4K has no equivalent USB-C computer restore port. Apple signing and restore services are still required.
+- Portable official Astral uv and managed CPython 3.12.16.
+- pymobiledevice3 11.75.0, libusb-package 1.0.30.1 and PyUSB 1.3.1.
+- The complete Windows Python 3.12 dependency lock with installation hash checks.
+- libusb DLL placement and a DLL loading check.
+- Signature-checked official Zadig 2.9, only when needed.
+- Per-run target/download state, package snapshot and timestamped restore logs.
+
+Completed IPSWs are saved in the Windows Downloads known folder. Partial downloads use `.ipsw.part` until verified. Each bootstrap downloads a fresh toolkit copy and reuses the installed environment. Concurrent toolkit runs are blocked from changing that shared environment. Device identifiers are detected locally and are not saved in the repository. Firmware, local state, logs and downloaded binaries are excluded from git.
+
+## Signing and validation
+
+The toolkit queries the [IPSW Downloads API](https://api.ipsw.me/) for the exact product and checks listed signing status again after download. Apple's signing service makes the authoritative decision during restoration. If a build becomes unsigned, the restore cannot be forced by this launcher. It does not remove Activation Lock or replace Apple's authorization.
+
+Automated checks cover signed stable version selection, product/build/checksum validation, Apple CDN URL validation, verified download reuse, interrupted-file handling and withdrawn-signature rejection. PowerShell parsing is checked on Windows and Linux in GitHub Actions. These checks do not replace a complete physical restore test on each device family.
+
+The original Apple TV HD session succeeded on tvOS 13.4.8 and the latest firmware after switching the recovery composite parent to WinUSB and reconnecting USB at an early bootloader stall. The detailed iTunes logs had shown FDR HTTPS timeouts. The exact cause of the Apple Windows client's timeout was not established.
 
 Sources
 
 - https://github.com/doronz88/pymobiledevice3
 - https://doronz88.github.io/pymobiledevice3/latest/cli/restore/
-- https://github.com/astral-sh/uv
-- https://zadig.akeo.ie/
-- https://github.com/libusb/libusb/wiki/Windows
+- https://ipswdownloads.docs.apiary.io/
+- https://support.apple.com/en-gb/118106
+- https://support.apple.com/en-gb/108925
 - https://support.apple.com/en-gb/108807
+- https://zadig.akeo.ie/

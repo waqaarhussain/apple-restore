@@ -1,36 +1,36 @@
-# Zadig driver setup and rollback
+# Windows USB drivers and Zadig
 
-The guided restore opens Zadig when USB access fails. You can also open it from advanced menu option 2. It downloads the official signed Zadig 2.9 executable, checks its Authenticode signer, and opens it with elevation. Only the driver installer needs administrator access. Leave the launcher running as your normal Windows account.
+The automatic flow opens Zadig only when a connected recovery/DFU device cannot be opened. It downloads the official signed Zadig 2.9 executable and checks for a valid Akeo Consulting signature. Only Zadig requests administrator elevation.
 
-## Install WinUSB for the recovery parent
+## Normal booted devices
 
-1. Connect mains power and a data-capable USB-C cable to the Apple TV HD.
-2. Close iTunes and Apple Devices before starting the Python restore.
-3. In Zadig choose Options > List All Devices.
-4. Clear Options > Ignore Hubs or Composite Parents if that setting is present.
-5. Select **Apple Mobile Device (Recovery Mode) (Composite Parent)**. Some installations label it **Apple Recovery (iBoot) USB Composite Device**.
-6. Verify **USB ID 05AC 1281**. The composite parent has no Interface 0 or Interface 1 suffix.
-7. The left side shows the current driver. With **usbccgp** on the left, choose **WinUSB** on the right and click **Replace Driver**.
-8. Wait for the success dialog. Return to the launcher and press Enter to retry its USB test, or use advanced menu option 3.
+Use Apple's USB support supplied by Apple Devices/iTunes. Unlock the iPhone/iPad/iPod touch and accept Trust if asked. Do not replace a normal-mode Apple device's driver with Zadig as a generic detection fix. The recovery connection uses a different Windows device instance.
 
-After replacement, the name can become **Apple Mobile Device (Recovery Mode)** without the Composite Parent suffix. If the left side already says WinUSB, another reinstall is unnecessary.
+## Recovery / DFU
 
-Do not select a webcam, fingerprint reader, Bluetooth device, USB hub, keyboard, Interface 0, or Interface 1. In the recovered session both child interfaces already used WINUSB. Replacing the composite parent was what allowed Python to read the recovery identifier.
+1. Check the live Apple USB device diagnostic printed by the launcher. Recovery IDs include **05AC:1280**, **05AC:1281**, **05AC:1282**, **05AC:1283**. DFU commonly appears as **05AC:1227**. Match the current ID of the connected target.
+2. In Zadig choose **Options > List All Devices**. Clear **Ignore Hubs or Composite Parents** if shown.
+3. Select the connected **Apple Recovery / Recovery Mode / DFU** device with that exact USB ID. If it is a composite device, select its **Composite Parent** rather than Interface 0 or Interface 1.
+4. Choose **WinUSB** on the right. If the left driver is usbccgp or another incompatible recovery binding, click **Replace Driver**. Wait for success.
+5. Return to the launcher and press Enter. It rechecks USB access and device identity.
 
-Windows selected usbccgp again when the device changed boot stages. Reopening Zadig and replacing that new recovery parent binding let the restore continue. Check the live USB ID and current driver every time. This is separate from the USB reconnect workaround below.
+Do not select a webcam, keyboard, fingerprint reader, Bluetooth device, hub or unrelated Apple device. If more than one Apple USB device is connected, disconnect the others before starting the automated flow.
 
-## Restore iTunes detection afterward
+The name may lose its Composite Parent suffix after replacement. If the current left driver already says WinUSB, another reinstall may not help. Recheck the live USB ID and use the diagnostic output. Windows may select a different driver when the device changes from DFU to recovery or another recovery stage.
 
-Changing the composite parent can prevent iTunes from detecting recovery mode. To revert it while that recovery instance is connected:
+## The recorded Apple TV HD case
 
-1. Open Device Manager and find the Apple recovery device under Universal Serial Bus devices.
-2. Confirm its hardware ID is USB\\VID_05AC&PID_1281.
-3. Open Properties > Driver > Roll Back Driver if available.
-4. Otherwise choose Update driver > Browse my computer > Let me pick from a list. Select the original **USB Composite Device** driver if listed.
-5. If the original driver is absent, uninstall only this selected Apple recovery device and select the checkbox to remove its Zadig driver software. Reconnect USB so Windows can choose the system driver. Do not delete unrelated Apple or USB driver packages.
-6. Repeat the USB device diagnostic to confirm the parent service is usbccgp.
+The parent was **Apple Mobile Device (Recovery Mode) (Composite Parent)** / **Apple Recovery (iBoot) USB Composite Device**, USB ID **05AC:1281**. Replacing its usbccgp binding with WinUSB enabled Python access. Both child interfaces already used WINUSB. Another boot stage required the parent binding again. That specific ID must not be assumed for every iPhone or iPad.
 
-These steps apply to the selected recovery instance. The normal booted device may have a different USB ID and binding.
+## Revert a Zadig recovery driver
+
+The change can affect detection in Apple Devices/iTunes. With the selected recovery instance connected:
+
+1. Open Device Manager and locate that same Apple recovery/DFU device. Check its hardware IDs.
+2. Open Properties > Driver > Roll Back Driver if available.
+3. Otherwise use Update driver > Browse my computer > Let me pick, and choose the original driver if listed. The recorded composite parent used **USB Composite Device** (usbccgp). Other device instances may use a different Apple driver.
+4. If the original driver is absent, uninstall only the selected recovery device and remove that device's Zadig driver software when offered. Reconnect it so Windows can reinstall its original driver. Apple Devices/iTunes may need repair if its driver is unavailable.
+5. Do not remove unrelated Apple or USB packages. A normal booted device is a separate USB instance.
 
 Sources
 
